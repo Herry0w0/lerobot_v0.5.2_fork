@@ -1,0 +1,189 @@
+# ============================================================================
+# 翻包项目 PI05 + Delta Action + 3 摄像头单卡 30000 步训练配置（soft_and_rigid 专用）
+# ============================================================================
+# 针对 /mnt/data3/jiangxirui/datasets/processed/soft_and_rigid（472 eps / 251,178 帧，4 任务）调整：
+#   1. dataset.root → /mnt/data3/jiangxirui/datasets/processed/soft_and_rigid，显式设置 repo_id /
+#      return_uint8 / use_imagenet_stats=false
+#   2. 开启 Letterbox 安全版光度增强（brightness/saturation/hue/sharpness；
+#      禁用会破坏 28px 黑边同构的 contrast 与 affine）
+#   3. 配合全局 float64 分位数重算与 state_np clip，保持 STATE: QUANTILES 且杜绝 "-1" token
+#   4. 启用 state_dropout_prob: 0.1，抑制固定初始位姿下的开环背轨迹，增强视觉闭环泛化
+#   5. 单卡 GPU 6，关闭梯度累计（gradient_accumulation_steps: 1）：
+#      有效 batch = micro batch = 24；steps=30000（720,000 样本 ≈ 2.87 epoch）
+#   6. scheduler_warmup_steps=1000，scheduler_decay_steps=30000 对齐全程；
+#      eval_freq=2000，save_freq=4000（004000..028000 + 末步 030000，共 8 个 ckpt）
+# ============================================================================
+
+# ---------------------------------------------------------------------------
+# 数据集
+# ---------------------------------------------------------------------------
+dataset:
+  repo_id: local/soft_and_rigid
+  root: /mnt/data3/jiangxirui/datasets/processed/soft_and_rigid
+  episodes: null
+  use_imagenet_stats: false
+  return_uint8: true
+  image_transforms:
+    enable: true
+    max_num_transforms: 2
+    random_order: false
+    tfs:
+      brightness:
+        type: ColorJitter
+        weight: 1.0
+        kwargs:
+          brightness: [0.85, 1.15]
+      saturation:
+        type: ColorJitter
+        weight: 1.0
+        kwargs:
+          saturation: [0.8, 1.2]
+      hue:
+        type: ColorJitter
+        weight: 1.0
+        kwargs:
+          hue: [-0.03, 0.03]
+      sharpness:
+        type: SharpnessJitter
+        weight: 0.5
+        kwargs:
+          sharpness: [0.7, 1.3]
+
+# ---------------------------------------------------------------------------
+# 策略模型（PI05 + Delta Action + 3 摄像头）
+# ---------------------------------------------------------------------------
+policy:
+  type: pi05
+
+  # ---- 模型架构 ----
+  paligemma_variant: gemma_2b
+  action_expert_variant: gemma_300m
+  dtype: bfloat16
+  image_resolution: [224, 224]
+
+  # ---- 显式 input_features：state(16 维) + 3 相机 ----
+  input_features:
+    observation.state:
+      type: STATE
+      shape: [16]           # ← 双臂 16 维（7+1+7+1）
+    observation.images.head_right:
+      type: VISUAL
+      shape: [3, 224, 224]
+    observation.images.left_arm:
+      type: VISUAL
+      shape: [3, 224, 224]
+    observation.images.right_arm:
+      type: VISUAL
+      shape: [3, 224, 224]
+
+  output_features: {}       # 运行时自动推断为 action(16)
+
+  # ---- 观测 / 动作 ----
+  n_obs_steps: 1
+  chunk_size: 50
+  n_action_steps: 50
+  max_state_dim: 32         # 16 维会 pad 到 32
+  max_action_dim: 32
+
+  # ---- 归一化 ----
+  normalization_mapping:
+    VISUAL: IDENTITY
+    STATE: QUANTILES        # 已重算全局 91,536 帧分位数并在 processor 中做 [-1,1] clip
+    ACTION: QUANTILES       # stats 来自 chunk_size=50 相对动作统计（已修正 left_gripper q01/q99）
+
+  # ---- 相对动作（Delta 模式核心）----
+  use_relative_actions: true
+  relative_exclude_joints: ["gripper"]   # 双臂 gripper 保持绝对值
+
+  # ---- 训练期泛化正则 ----
+  state_dropout_prob: 0.1   # 训练时 10% 概率丢弃 state tokens，强制依赖视觉闭环
+  right_arm_image_dropout:
+    enabled: false
+    probability: 0.2
+
+  # ---- Flow Matching ----
+  num_inference_steps: 10
+  time_sampling_beta_alpha: 1.5
+  time_sampling_beta_beta: 1.0
+  time_sampling_scale: 0.999
+  time_sampling_offset: 0.001
+  min_period: 0.004
+  max_period: 4.0
+
+  # ---- 编译优化 ----
+  compile_model: false      # 跑通后可改 true 提吞吐（max-autotune 首编译约 20min+）
+  compile_mode: max-autotune
+
+  # ---- 冻结策略 ----
+  freeze_vision_encoder: false
+  train_expert_only: false
+
+  # ---- 优化器 ----
+  optimizer_lr: 2.5e-5
+  optimizer_betas: [0.9, 0.95]
+  optimizer_eps: 1.0e-8
+  optimizer_weight_decay: 0.01
+  optimizer_grad_clip_norm: 1.0
+
+  # ---- 学习率调度（对齐 30000 步全程）----
+  scheduler_warmup_steps: 1000
+  scheduler_decay_steps: 30000
+  scheduler_decay_lr: 2.5e-6
+
+  # ---- 设备 / 精度 ----
+  device: cuda
+  use_amp: false
+  use_peft: false
+  gradient_checkpointing: true
+
+  # ---- 预训练权重（微调起点，勿置 null）----
+  # 指向补丁版 base：大文件软链到 /mnt/data1 原件，仅 policy_preprocessor.json
+  # 是修正过 tokenizer 路径的副本（原版记录了 zhangyuqi 机器上的 /home 路径，本机不存在）
+  pretrained_path: /mnt/data3/jiangxirui/models/pretrained/pi05_base
+  push_to_hub: false
+
+# ---------------------------------------------------------------------------
+# 输出与任务
+# ---------------------------------------------------------------------------
+# checkpoint 输出到 /mnt/data3/jiangxirui（启动脚本会用带时间戳的目录覆盖此默认值）
+output_dir: /mnt/data3/jiangxirui/train_outputs/soft_and_rigid_delta_3cam_1gpu_30k
+job_name: pi05_3cam_soft_and_rigid_delta_1gpu_30k
+
+# ---------------------------------------------------------------------------
+# 训练通用参数
+# ---------------------------------------------------------------------------
+seed: 42
+resume: false
+cudnn_deterministic: false
+
+batch_size: 24              # 关闭梯度累计：有效 batch = micro batch = 24 × 1 GPU × 1 = 24
+gradient_accumulation_steps: 1
+num_workers: 8
+prefetch_factor: 8
+persistent_workers: true
+
+steps: 30000                # 720,000 样本 ≈ 2.87 epoch（251,178 帧 ÷ 有效 batch 24 ≈ 10,465.8 步/epoch）
+log_freq: 50
+eval_freq: 2000             # 到点跑离线动作回放（共 15 次，见 action_error_metrics）
+save_freq: 4000             # 004000..028000 + 末步 030000，共 8 个 ckpt
+save_checkpoint: true
+
+use_policy_training_preset: true
+
+# ---------------------------------------------------------------------------
+# 动作回放误差（fork 特有，开启后 SwanLab eval/replay 命名空间可看逐关节 MAE/MSE 与热力图）
+# ---------------------------------------------------------------------------
+action_error_metrics:
+  enabled: true
+  every_n_steps: 200        # 降低高频去噪评估开销
+  heatmap_every_n_reports: 5
+  save_heatmap: true
+
+# ---------------------------------------------------------------------------
+# SwanLab
+# ---------------------------------------------------------------------------
+wandb:
+  enable: true
+  backend: swanlab
+  project: lerobot-pi05-package-flip
+  mode: online

@@ -1,8 +1,8 @@
 # ============================================================================
 # 翻包项目 PI05 + Delta Action + 3 摄像头训练配置（rigid_LW_plane 专用）
 # ============================================================================
-# 针对 /mnt/data3/jiangxirui/rigid_LW_plane（134 eps / 91,536 帧，2 任务）调整：
-#   1. dataset.root → /mnt/data3/jiangxirui/rigid_LW_plane，显式设置 repo_id /
+# 针对 /mnt/data3/jiangxirui/datasets/processed/rigid_LW_plane（134 eps / 91,536 帧，2 任务）调整：
+#   1. dataset.root → /mnt/data3/jiangxirui/datasets/processed/rigid_LW_plane，显式设置 repo_id /
 #      return_uint8 / use_imagenet_stats=false
 #   2. 开启 Letterbox 安全版光度增强（brightness/saturation/hue/sharpness；
 #      禁用会破坏 28px 黑边同构的 contrast 与 affine）
@@ -18,7 +18,7 @@
 # ---------------------------------------------------------------------------
 dataset:
   repo_id: local/rigid_LW_plane
-  root: /mnt/data3/jiangxirui/rigid_LW_plane
+  root: /mnt/data3/jiangxirui/datasets/processed/rigid_LW_plane
   episodes: null
   use_imagenet_stats: false
   return_uint8: true
@@ -138,7 +138,7 @@ policy:
   # ---- 预训练权重（微调起点，勿置 null）----
   # 指向补丁版 base：大文件软链到 /mnt/data1 原件，仅 policy_preprocessor.json
   # 是修正过 tokenizer 路径的副本（原版记录了 zhangyuqi 机器上的 /home 路径，本机不存在）
-  pretrained_path: /mnt/data3/pi05_base
+  pretrained_path: /mnt/data3/jiangxirui/models/pretrained/pi05_base
   push_to_hub: false
 
 # ---------------------------------------------------------------------------

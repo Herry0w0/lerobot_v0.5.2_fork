@@ -2,7 +2,7 @@
 # ============================================================================
 # 翻包项目 PI05 Delta Action + 3 Cameras 多卡训练脚本（rigid_LW_plane）
 # ============================================================================
-# 数据集: /mnt/data3/jiangxirui/rigid_LW_plane（134 episodes / 91,536 帧）
+# 数据集: /mnt/data3/jiangxirui/datasets/processed/rigid_LW_plane（134 episodes / 91,536 帧）
 # 默认卡: GPU 0,1,2（3 卡 DDP × batch_size=16 × grad_accum=2 → 有效 batch=96）
 #
 # 用法:
@@ -51,7 +51,7 @@ GRADIENT_ACCUMULATION_STEPS="${GRADIENT_ACCUMULATION_STEPS:-2}"   # 有效batch=
 # ----------------------------------------------------------------------------
 # 数据就绪检查
 # ----------------------------------------------------------------------------
-DATA_ROOT="${DATA_ROOT:-/mnt/data3/jiangxirui/rigid_LW_plane}"
+DATA_ROOT="${DATA_ROOT:-/mnt/data3/jiangxirui/datasets/processed/rigid_LW_plane}"
 [ -f "$DATA_ROOT/meta/info.json" ] || {
     echo "数据未就绪: $DATA_ROOT 缺少 meta/info.json"
     exit 1
